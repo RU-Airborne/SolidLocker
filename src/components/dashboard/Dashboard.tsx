@@ -391,6 +391,7 @@ export function Dashboard({ appState }: { appState: AppState }) {
       setNotice(isAppError(e) ? e.message : String(e)),
     );
   }
+  const [shareError, setShareError] = useState<{ message: string; files: string[] } | null>(null);
   const [commitDialogOpen, setCommitDialogOpen] = useState(false);
   const [highlightedPath, setHighlightedPath] = useState<string | null>(null);
   const [panelTab, setPanelTab] = useState<"locks" | "activity">("locks");
@@ -837,6 +838,7 @@ export function Dashboard({ appState }: { appState: AppState }) {
       setNotice("Mate failed... Wait, what? This isn't SolidWorks.");
     },
     layers: [
+      [!!shareError, () => setShareError(null)],
       [repoPickerOpen, () => setRepoPickerOpen(false)],
       [!!rowMenu, () => setRowMenu(null)],
       [offlineHelp, () => setOfflineHelp(false)],
@@ -890,8 +892,9 @@ export function Dashboard({ appState }: { appState: AppState }) {
   }
 
   // dialog stays up until closed so failures can actually be read
-  function endRun(_clean: boolean) {
-    setLockRun((prev) => (prev ? { ...prev, finished: true } : prev));
+  function endRun(failures: { path: string; message: string | null }[] = [], error?: string) {
+    const reasons = new Map(failures.map((f) => [f.path, f.message]));
+    setLockRun((prev) => prev ? { ...prev, finished: true, reasons, error } : prev);
   }
 
   // Referentially stable so the memoized FileTree/FileRow components only
@@ -1122,7 +1125,7 @@ export function Dashboard({ appState }: { appState: AppState }) {
         setNotice(null);
         try {
           const result = await claim.mutateAsync({ paths, onProgress: report });
-          endRun(result.failed.length === 0 && !result.cancelled);
+          endRun(result.failed);
           if (result.cancelled) {
             setNotice(copy.lockRunCancelled(result.still_held));
           } else if (result.failed.length === 0) {
@@ -1156,8 +1159,9 @@ export function Dashboard({ appState }: { appState: AppState }) {
             );
           }
         } catch (e) {
-          endRun(false);
-          setNotice(String(e));
+          const message = isAppError(e) ? e.message : String(e);
+          endRun([], message);
+          warn(message);
         }
       });
     },
@@ -1169,7 +1173,7 @@ export function Dashboard({ appState }: { appState: AppState }) {
         try {
           const outcomes = await release.mutateAsync({ paths, onProgress: report });
           const blocked = outcomes.filter((o) => !o.ok);
-          endRun(blocked.length === 0);
+          endRun(blocked);
           if (blocked.length === 0) {
             succeed(copy.releasedOk(outcomes.map((o) => o.path)));
           } else {
@@ -1194,13 +1198,26 @@ export function Dashboard({ appState }: { appState: AppState }) {
             if (unsaved.length > 0) setSwUnsaved(unsaved);
           }
         } catch (e) {
-          endRun(false);
-          setNotice(String(e));
+          const message = isAppError(e) ? e.message : String(e);
+          endRun([], message);
+          warn(message);
         }
       });
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [busyPaths, highlightedPath, watched, pinned, lockStatusByPath, switching, previewing, currentBranch, launcher.data, cachedCuts]);
+
+  function showShareError(e: unknown, afterCommit = false) {
+    playMateFailed();
+    const detail = isAppError(e) ? e.detail : null;
+    const files =
+      detail && typeof detail === "object" && "files" in detail && Array.isArray(detail.files)
+        ? detail.files.filter((f): f is string => typeof f === "string")
+        : [];
+    // A failed push can follow a successful commit. Don't offer to commit it twice.
+    if (afterCommit && isAppError(e) && e.code === "PUSH_LOCKED") setCommitDialogOpen(false);
+    setShareError({ message: isAppError(e) ? e.message : String(e), files });
+  }
 
   function handleSaveShare(message: string, paths: string[]) {
     const share = () => {
@@ -1215,7 +1232,7 @@ export function Dashboard({ appState }: { appState: AppState }) {
             copy.sharedOk + (moved.length > 0 ? copy.locksMoved(moved) : ""),
           );
         })
-        .catch((e) => warn(isAppError(e) ? e.message : String(e)));
+        .catch((e) => showShareError(e, true));
     };
 
     checkOutsideRefs(paths)
@@ -1389,10 +1406,15 @@ export function Dashboard({ appState }: { appState: AppState }) {
     pushNow()
       .then(() => {
         playRebuildComplete();
+        setCommitDialogOpen(false);
         setNotice(copy.sharedOk);
       })
-      .catch((e) => warn(isAppError(e) ? e.message : String(e)))
-      .finally(() => setPushing(false));
+      .catch(showShareError)
+      .finally(() => {
+        setPushing(false);
+        void repoStatus.refetch();
+        void locks.refetch();
+      });
   }
 
   const stale = locks.data ? !locks.data.fresh : false;
@@ -2384,14 +2406,37 @@ export function Dashboard({ appState }: { appState: AppState }) {
           ]}
           sizeByPath={sizeByPath}
           deletedPaths={deletedPaths}
-          lockedByMe={
-            new Set((locks.data?.ours ?? []).map((l) => l.path.toLowerCase()))
+          locks={lockStatusByPath}
+          onPushWaiting={
+            repoStatus.data && (repoStatus.data.ahead > 0 || !repoStatus.data.upstream)
+              ? handlePushOnly
+              : undefined
           }
           bigFileMb={bigFileMb}
-          saving={saveShareMut.isPending}
+          saving={saveShareMut.isPending || pushing}
           onSave={handleSaveShare}
           onClose={() => setCommitDialogOpen(false)}
         />
+      )}
+      {shareError && (
+        <div className="modal-backdrop">
+          <div className="modal share-error" role="alertdialog" aria-labelledby="share-error-title">
+            <h2 id="share-error-title">Couldn’t share changes</h2>
+            <p>{shareError.message}</p>
+            {shareError.files.length > 0 && (
+              <ul className="locksteps">
+                {shareError.files.map((file, i) => (
+                  <li key={i} className="lockstep">{file}</li>
+                ))}
+              </ul>
+            )}
+            <div className="modal-actions">
+              <button autoFocus className="primary" onClick={() => setShareError(null)}>
+                {commitDialogOpen ? "Review files" : "Close"}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
       {conflictFiles && (
         <ConflictDialog

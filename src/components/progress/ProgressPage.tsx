@@ -553,10 +553,6 @@ export function ProgressPage({
           )}
           </div>
           <div className="actcal">
-            <p className="muted chartcap">
-              Each square represents a day. The busier the day, the brighter the square. 
-              Outlined squares are days before the project existed.
-            </p>
             <ShareCalendar days={sharesByDay} since={firstShare} now={now} />
           </div>
           </div>
@@ -575,8 +571,8 @@ export function ProgressPage({
             </button>
           </div>
           <p className="muted">
-            Every branch your team has shared with newest work first. Ahead and
-            behind are counted against <BranchName name={defaultName} />.
+            All branches shared by your team, sorted by most recent activity. Ahead and behind counts 
+            are relative to <BranchName name={defaultName} />.
           </p>
           {branches.isLoading ? (
             <p className="muted">Reading branches…</p>
@@ -670,10 +666,9 @@ export function ProgressPage({
 
         {/* Where the work is stuck, rather than where it has been. */}
         <section className="setupsection">
-          <h3>Who is holding what, and for how long</h3>
+          <h3>Who is locking what, and for how long</h3>
           <p className="muted">
-            Each lock is shown as a bar from the time it was created up to now. A long
-            bar means the file has been locked for a while.
+            Each bar represents a file lock, extending from when the lock was created to the present.
           </p>
           {locks.isLoading ? (
             <p className="muted small">Reading the locks…</p>
@@ -692,10 +687,8 @@ export function ProgressPage({
         <section className="setupsection">
           <h3>How far the branches have drifted</h3>
           <p className="muted">
-            Work on <BranchName name={defaultName} /> that the branch hasn't picked up 
-            yet appears on the left. Work that exists only on that branch appears on the 
-            right. Any conflicting files need to be resolved manually, so the more a branch 
-            differs from <BranchName name={defaultName} />, the more there is to sort out.
+            Changes from <BranchName name={defaultName} /> that haven't been merged into this branch 
+            appear on the left. Changes unique to this branch appear on the right.
           </p>
           {divergence.length === 0 ? (
             <p className="muted">No branches have been shared yet.</p>
@@ -862,7 +855,7 @@ export function ProgressPage({
         <section className="setupsection">
           <h3>Most reworked files</h3>
           <p className="muted">
-            Files changed more than once in recent history. See which part is being repeatedly reworked.
+            Files changed more than once in recent history.
           </p>
           {churn.length === 0 ? (
             <p className="muted">

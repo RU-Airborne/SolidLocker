@@ -1,4 +1,3 @@
-import { BranchName } from "../common/BranchName";
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
@@ -277,8 +276,8 @@ export function RestoreVersionDialog({
 
             <RestoreDiagram branchName={branchName} commitLabel={commitLabel} />
             <p className="muted small">
-              The old version is copied forward as your <em>next</em> change, everything in
-              between stays in the record, and you can Undo until you Save
+              The selected version is restored as your next change, while all changes made 
+              since then remain in the history. You can undo the restoration until you Save 
               &amp; Share.
             </p>
             <p className="muted small">
@@ -321,9 +320,8 @@ export function RestoreVersionDialog({
                       : ""}
                   </strong>
                   <span className="vt-sub">
-                    The branch starts from the current state of the project, with only{" "}
-                    {restoreSet.length === 1 ? "this file" : "these files"} set
-                    back to this version.
+                    The new branch starts from the project's current state, with only{" "}
+                    {restoreSet.length === 1 ? "this file" : "these files"} restored to this version.
                   </span>
                 </span>
               </label>
@@ -337,8 +335,7 @@ export function RestoreVersionDialog({
                 <span>
                   <strong>The whole project as it was then</strong>
                   <span className="vt-sub">
-                    Every file on the new branch goes back to this moment, so
-                    everything fits together.
+                    The new branch starts with every file restored to its state at this point in history.
                   </span>
                 </span>
               </label>
@@ -355,11 +352,6 @@ export function RestoreVersionDialog({
                   : undefined
               }
             />
-            <p className="muted small">
-              Either way, <BranchName name={branchName} /> stays exactly as it is
-              and no lock is needed. Merge the branch back later from the
-              Branches page.
-            </p>
           </div>
         )}
 
@@ -374,7 +366,7 @@ export function RestoreVersionDialog({
             disabled={busy !== null}
             title="Extracts a read-only copy (an assembly comes with its parts from this same version) and opens it, without touching your working files"
           >
-            {busy === "open" ? "Opening…" : "Open a look-only copy"}
+            {busy === "open" ? "Opening…" : "Open a read-only copy"}
           </button>
           {mode === "restore" && (
             <button

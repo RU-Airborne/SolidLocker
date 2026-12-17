@@ -9,7 +9,7 @@ use crate::error::{AppError, AppResult};
 use crate::fsattr;
 use crate::messages;
 use crate::lfs;
-use crate::proc::{run_git, run_git_stdin};
+use crate::proc::{run_git, run_git_ok, run_git_stdin, GitOutput};
 use crate::repo;
 use crate::swrefs;
 
@@ -185,7 +185,7 @@ async fn has_upstream(root: &Path) -> AppResult<bool> {
 async fn unpushed_paths(root: &Path) -> AppResult<HashSet<String>> {
     let out = run_git(
         root,
-        &["log", "@{u}..HEAD", "--name-only", "--pretty=format:", "-z"],
+        &["log", "@{u}..HEAD", "--no-renames", "--name-only", "--format=", "-z"],
         30,
     )
     .await?;
@@ -194,9 +194,9 @@ async fn unpushed_paths(root: &Path) -> AppResult<HashSet<String>> {
     }
     Ok(out
         .stdout
-        .split(['\0', '\n'])
-        .filter(|s| !s.trim().is_empty())
-        .map(|s| s.trim().to_string())
+        .split_terminator('\0')
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
         .collect())
 }
 
@@ -962,27 +962,186 @@ pub struct LockMove {
     pub to: String,
 }
 
+// LFS prints the paths and owners on stdout and the rejection on stderr.
+// Some Git clients forward both to stderr. Keep the ref suffix on each row.
+fn push_error(out: &GitOutput) -> AppError {
+    let output = format!("{}\n{}", out.stdout, out.stderr);
+    if output.contains("Cannot update locked files")
+        || output.contains("Unable to push locked files:")
+    {
+        let files: Vec<_> = output
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("* "))
+            .collect();
+        return AppError::with_detail(
+            "PUSH_LOCKED",
+            messages::PUSH_LOCKED,
+            serde_json::json!({ "files": files }),
+        );
+    }
+    let reason = if out.stderr.trim().is_empty() {
+        out.stdout.trim()
+    } else {
+        out.stderr.trim()
+    };
+    let message = messages::could_not_push(reason);
+    if crate::error::looks_offline(reason) {
+        AppError::offline(message)
+    } else {
+        AppError::git(message)
+    }
+}
+
 pub async fn push_now(root: &Path) -> AppResult<SaveResult> {
     let status = repo::get_repo_status(root).await?;
     let push_args = repo::push_args(&status);
-
-    let push = run_git(root, &push_args, 600).await?;
-    if push.ok() {
-        return Ok(SaveResult { pushed: true, moved_locks: Vec::new() });
-    }
-
-    if push.stderr.contains("fetch first") || push.stderr.contains("non-fast-forward") {
+    let mut push = run_git(root, &push_args, 600).await?;
+    if !push.ok()
+        && (push.stderr.contains("fetch first") || push.stderr.contains("non-fast-forward"))
+    {
         get_latest(root).await?;
-        let retry = run_git(root, &push_args, 600).await?;
-        if retry.ok() {
-            return Ok(SaveResult { pushed: true, moved_locks: Vec::new() });
+        push = run_git(root, &push_args, 600).await?;
+    }
+    if !push.ok() {
+        return Err(push_error(&push));
+    }
+    Ok(SaveResult { pushed: true, moved_locks: Vec::new() })
+}
+
+fn check_share_locks(
+    locks: &lfs::LocksResult,
+    selected: &[String],
+    waiting: &HashSet<String>,
+) -> AppResult<()> {
+    if !locks.fresh {
+        return Err(AppError::offline(messages::SHARE_LOCKS_UNVERIFIED));
+    }
+    let owners: HashMap<_, _> = locks
+        .theirs
+        .iter()
+        .map(|lock| {
+            let owner = lock.owner.as_ref().map(|o| o.name.as_str()).unwrap_or("another member");
+            (lock.path.to_lowercase(), owner)
+        })
+        .collect();
+    let conflict = |path: &String| {
+        owners.get(&path.to_lowercase()).map(|owner| format!("{path} — {owner}"))
+    };
+    // A waiting commit goes out even if its files are unchecked this time.
+    let mut files: Vec<_> = waiting.iter().filter_map(conflict).collect();
+    let (code, message) = if files.is_empty() {
+        files.extend(selected.iter().filter_map(conflict));
+        ("SHARE_LOCKED", messages::SHARE_LOCKED)
+    } else {
+        ("WAITING_LOCKED", messages::WAITING_LOCKED)
+    };
+    if files.is_empty() {
+        return Ok(());
+    }
+    files.sort();
+    Err(AppError::with_detail(code, message, serde_json::json!({ "files": files })))
+}
+
+// A staged rename has one checkbox (the destination) but changes two paths.
+async fn share_paths(root: &Path, mut selected: Vec<String>) -> AppResult<Vec<String>> {
+    let status = run_git_ok(root, &["status", "--porcelain", "-z", "-uno"], 30).await?;
+    for (old, new) in parse_renames_z(&status.stdout) {
+        if selected.contains(&new) && !selected.contains(&old) {
+            if root.join(&old).exists() {
+                return Err(AppError::git(format!(
+                    "The original path {old} is in use again. Review both files before sharing this rename."
+                )));
+            }
+            selected.push(old);
         }
-        return Err(AppError::git(retry.stderr.trim().to_string()));
+    }
+    Ok(selected)
+}
+
+async fn commit_selected(
+    root: &Path,
+    message: &str,
+    paths: &[String],
+) -> AppResult<Vec<(String, String)>> {
+    // commit --only sees tracked deletions, but new files must first be
+    // added. git add would reject an already staged deletion.
+    let to_add: Vec<_> = paths
+        .iter()
+        .filter(|p| root.join(p).exists())
+        .map(String::as_str)
+        .collect();
+    if !to_add.is_empty() {
+        let add = run_git_stdin(
+            root,
+            &["--literal-pathspecs", "add", "--pathspec-from-file=-", "--pathspec-file-nul"],
+            to_add.join("\0").as_bytes(),
+            60,
+        ).await?;
+        if !add.ok() {
+            return Err(AppError::git(add.stderr.trim().to_string()));
+        }
     }
 
-    Err(AppError::offline(messages::could_not_push(
-        push.stderr.trim(),
-    )))
+    // Never sweep unrelated staged files into the commit. Literal NUL-separated
+    // paths also handle brackets in part names and long Windows assembly lists.
+    let commit = run_git_stdin(
+        root,
+        &["--literal-pathspecs", "commit", "--only", "-m", message,
+          "--pathspec-from-file=-", "--pathspec-file-nul"],
+        paths.join("\0").as_bytes(),
+        60,
+    ).await?;
+    if !commit.ok() {
+        if commit.stdout.contains("nothing to commit") {
+            return Ok(Vec::new());
+        }
+        return Err(AppError::git(if commit.stderr.trim().is_empty() {
+            commit.stdout.trim().to_string()
+        } else {
+            commit.stderr.trim().to_string()
+        }));
+    }
+
+    // Inspect the actual commit, excluding any unrelated staged renames.
+    let diff = run_git(
+        root,
+        &["diff-tree", "-r", "-M", "--no-commit-id", "--name-status", "--diff-filter=R", "-z", "HEAD"],
+        30,
+    ).await;
+    Ok(match diff {
+        Ok(out) if out.ok() => out.stdout
+            .split_terminator('\0')
+            .collect::<Vec<_>>()
+            .chunks_exact(3)
+            .map(|r| (r[1].to_owned(), r[2].to_owned()))
+            .collect(),
+        _ => Vec::new(),
+    })
+}
+
+async fn commit_with_locks(
+    root: &Path,
+    message: &str,
+    paths: Vec<String>,
+    locks: &lfs::LocksResult,
+) -> AppResult<Vec<(String, String)>> {
+    let paths = share_paths(root, paths).await?;
+    // A new branch may have local commits but no upstream yet. Exclude
+    // commits already on any origin branch, including a branch merged in.
+    let waiting = if locks.fresh && !locks.theirs.is_empty()
+        && run_git(root, &["rev-parse", "--verify", "--quiet", "HEAD"], 15).await?.ok()
+    {
+        let out = run_git_ok(
+            root,
+            &["log", "--no-renames", "--name-only", "--format=", "-z", "HEAD", "--not", "--remotes=origin"],
+            30,
+        ).await?;
+        out.stdout.split_terminator('\0').map(str::to_owned).collect()
+    } else {
+        HashSet::new()
+    };
+    check_share_locks(locks, &paths, &waiting)?;
+    commit_selected(root, message, &paths).await
 }
 
 pub async fn save_and_share(
@@ -997,65 +1156,13 @@ pub async fn save_and_share(
         return Err(AppError::new("INVALID", messages::NO_COMMIT_MESSAGE));
     }
 
-    // Deleting a file a teammate holds would remove their work for everyone,
-    // and the read-only bit cannot stop a deletion made through Explorer.
-    // This is the last place to catch it.
-    let deleted: Vec<&String> = paths
-        .iter()
-        .filter(|p| !root.join(p).exists())
-        .collect();
-    if !deleted.is_empty() {
-        if let Ok(locks) = lfs::get_locks(root, None).await {
-            if locks.fresh {
-                let mut blocked = Vec::new();
-                for path in &deleted {
-                    if let Some(lock) = locks
-                        .theirs
-                        .iter()
-                        .find(|l| l.path.eq_ignore_ascii_case(path))
-                    {
-                        let owner = lock
-                            .owner
-                            .as_ref()
-                            .map(|o| o.name.clone())
-                            .unwrap_or_else(|| "another member".to_string());
-                        blocked.push(format!("{path} ({owner})"));
-                    }
-                }
-                if !blocked.is_empty() {
-                    return Err(AppError::with_detail(
-                        "LOCKED_DELETE",
-                        messages::delete_locked_by_other(&blocked.join(", ")),
-                        serde_json::json!({ "files": blocked }),
-                    ));
-                }
-            }
-        }
+    if paths.iter().any(|p| p.is_empty() || p.contains('\0') || root.join(p).is_dir()) {
+        return Err(AppError::new("INVALID", "Select individual files to share."));
     }
-
-    let mut add_args = vec!["add", "--"];
-    add_args.extend(paths.iter().map(String::as_str));
-    let add = run_git(root, &add_args, 60).await?;
-    if !add.ok() {
-        return Err(AppError::git(add.stderr.trim().to_string()));
-    }
-
-    // After add, before commit: this is the only moment the index shows the
-    // rename as a pair.
-    let renames = match run_git(root, &["status", "--porcelain", "-z"], 30).await {
-        Ok(out) if out.ok() => parse_renames_z(&out.stdout),
-        _ => Vec::new(),
-    };
-
-    let commit = run_git(root, &["commit", "-m", &message], 60).await?;
-    if !commit.ok() && !commit.stdout.contains("nothing to commit") {
-        return Err(AppError::git(if commit.stderr.trim().is_empty() {
-            commit.stdout.trim().to_string()
-        } else {
-            commit.stderr.trim().to_string()
-        }));
-    }
-
+    let locks = lfs::get_locks(root, None).await.map_err(|e| {
+        AppError::new(&e.code, format!("{} {}", messages::SHARE_LOCKS_UNVERIFIED, e.message))
+    })?;
+    let renames = commit_with_locks(root, &message, paths, &locks).await?;
     let mut result = push_now(root).await?;
     // Only once the new name is actually shared, so the lock never points at
     // something nobody else can see.
@@ -1638,5 +1745,166 @@ mod tests {
         assert!(paths.contains("new.sldprt"));
         assert!(!paths.contains("old.sldprt"));
         assert!(paths.contains("notes.txt"));
+    }
+
+    #[test]
+    fn lock_rejection_preserves_owners_and_refs_from_both_streams() {
+        let out = super::GitOutput {
+            status: 1,
+            stdout: "Unable to push locked files:\r\n* Vertical Tail/rib.SLDPRT - alice (refs: Prototype-1)\r\n".into(),
+            stderr: "* Wings/A - B.SLDASM - bob (refs: Prototype-1)\nCannot update locked files.\nerror: failed to push some refs".into(),
+        };
+        let e = super::push_error(&out);
+        assert_eq!(e.code, "PUSH_LOCKED");
+        assert_eq!(e.detail.unwrap()["files"], serde_json::json!([
+            "Vertical Tail/rib.SLDPRT - alice (refs: Prototype-1)",
+            "Wings/A - B.SLDASM - bob (refs: Prototype-1)"
+        ]));
+    }
+
+    #[test]
+    fn distinguishes_network_errors_from_other_push_failures() {
+        for (stderr, code) in [
+            ("Cannot update locked files.", "PUSH_LOCKED"),
+            ("Could not resolve host: github.com", "OFFLINE"),
+            ("error: failed to push some refs", "GIT"),
+        ] {
+            let out = super::GitOutput { status: 1, stdout: String::new(), stderr: stderr.into() };
+            assert_eq!(super::push_error(&out).code, code);
+        }
+    }
+
+    fn fixture_locks() -> crate::lfs::LocksResult {
+        let (ours, theirs) = crate::lfs::parse_verify_json(r#"{
+            "ours":[{"id":"1","path":"mine.SLDASM","owner":{"name":"me"}}],
+            "theirs":[{"id":"2","path":"RIB.sldprt","owner":{"name":"alice"}},
+                      {"id":"3","path":"old.SLDASM","owner":null}]
+        }"#).unwrap();
+        crate::lfs::LocksResult { ours, theirs, fresh: true }
+    }
+
+    #[test]
+    fn checks_every_lock_and_rejects_cached_data() {
+        let mut locks = fixture_locks();
+        let waiting = Default::default();
+        let paths = ["mine.SLDASM".into(), "notes.txt".into(), "rib.SLDPRT".into(), "old.SLDASM".into()];
+        super::check_share_locks(&locks, &paths[..2], &waiting).unwrap();
+        let e = super::check_share_locks(&locks, &paths, &waiting).unwrap_err();
+        assert_eq!(e.code, "SHARE_LOCKED");
+        assert_eq!(e.detail.unwrap()["files"], serde_json::json!([
+            "old.SLDASM — another member", "rib.SLDPRT — alice"
+        ]));
+        locks.fresh = false;
+        let e = super::check_share_locks(&locks, &paths[..2], &waiting).unwrap_err();
+        assert_eq!(e.code, "OFFLINE");
+    }
+
+    fn git(root: &std::path::Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap().replace("\r\n", "\n")
+    }
+
+    fn share_repo() -> std::path::PathBuf {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("solidlocker-share-{stamp}"));
+        std::fs::create_dir(&root).unwrap();
+        git(&root, &["init", "-q", "-b", "main"]);
+        git(&root, &["config", "user.email", "test@example.org"]);
+        git(&root, &["config", "user.name", "Test"]);
+        git(&root, &["config", "commit.gpgsign", "false"]);
+        git(&root, &["config", "core.hooksPath", ".git/hooks"]);
+        root
+    }
+
+    #[tokio::test]
+    async fn share_checks_before_staging_and_only_commits_selected_paths() {
+        use std::fs;
+        let root = share_repo();
+        let git = |args: &[&str]| git(&root, args);
+        for name in ["rib.SLDPRT", "mine.SLDASM", "old.SLDASM", "delete.txt"] {
+            fs::write(root.join(name), name).unwrap();
+        }
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let base = git(&["rev-parse", "HEAD"]);
+        fs::write(root.join("rib.SLDPRT"), "edited").unwrap();
+        fs::write(root.join("mine.SLDASM"), "edited").unwrap();
+        fs::write(root.join("new [1].txt"), "new").unwrap();
+        fs::remove_file(root.join("delete.txt")).unwrap();
+        git(&["mv", "old.SLDASM", "renamed.SLDASM"]);
+        let share = |names: &[&str]| names.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        let locks = fixture_locks();
+        let before = git(&["write-tree"]);
+        for name in ["rib.SLDPRT", "renamed.SLDASM"] {
+            let err = super::commit_with_locks(&root, "blocked", share(&["mine.SLDASM", name]), &locks)
+                .await.unwrap_err();
+            assert_eq!(err.code, "SHARE_LOCKED");
+            assert_eq!(git(&["write-tree"]), before);
+            assert_eq!(git(&["rev-parse", "HEAD"]), base);
+        }
+
+        git(&["add", "rib.SLDPRT"]);
+        let selected = share(&["mine.SLDASM", "new [1].txt", "delete.txt"]);
+        let moved = super::commit_with_locks(&root, "safe", selected, &locks).await.unwrap();
+        assert!(moved.is_empty());
+        assert_eq!(git(&["diff", "--name-only", "HEAD^", "HEAD"]),
+                   "delete.txt\nmine.SLDASM\nnew [1].txt\n");
+        assert_eq!(git(&["show", ":rib.SLDPRT"]), "edited");
+        assert_eq!(git(&["show", "HEAD:rib.SLDPRT"]), "rib.SLDPRT");
+        let mut released = fixture_locks();
+        released.theirs.clear();
+        let moved = super::commit_with_locks(&root, "move", share(&["renamed.SLDASM"]), &released)
+            .await.unwrap();
+        assert_eq!(moved, vec![("old.SLDASM".into(), "renamed.SLDASM".into())]);
+        let err = super::commit_with_locks(&root, "wait", share(&["mine.SLDASM"]), &locks)
+            .await.unwrap_err();
+        assert_eq!(err.code, "WAITING_LOCKED");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    // A teammate can acquire a lock in the gap between verification and push.
+    // Exercise Git's actual hook output and retry against a local bare remote.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn rejected_push_keeps_commit_for_retry() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+        let root = share_repo();
+        let git = |args: &[&str]| git(&root, args);
+        git(&["init", "-q", "--bare", ".git/remote"]);
+        git(&["remote", "add", "origin", ".git/remote"]);
+        fs::write(root.join("rib.SLDPRT"), "base").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        git(&["push", "-qu", "origin", "HEAD"]);
+        let hook = root.join(".git/hooks/pre-push");
+        fs::write(&hook, r#"#!/bin/sh
+echo 'Unable to push locked files:'
+echo '* rib.SLDPRT - alice (refs: Prototype-1)'
+echo 'Cannot update locked files.' >&2
+exit 1
+"#).unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(root.join("rib.SLDPRT"), "my work").unwrap();
+        let mut locks = fixture_locks();
+        locks.theirs.clear();
+        super::commit_with_locks(&root, "safe", vec!["rib.SLDPRT".into()], &locks).await.unwrap();
+        let commit = git(&["rev-parse", "HEAD"]);
+        let err = super::push_now(&root).await.unwrap_err();
+        assert_eq!(err.code, "PUSH_LOCKED");
+        assert_eq!(err.detail.unwrap()["files"][0], "rib.SLDPRT - alice (refs: Prototype-1)");
+        assert!(super::unpushed_paths(&root).await.unwrap().contains("rib.SLDPRT"));
+        fs::remove_file(hook).unwrap();
+        assert!(super::push_now(&root).await.unwrap().pushed);
+        assert_eq!(git(&["rev-parse", "@{u}"]), commit);
+        fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -793,6 +793,26 @@
 }
 
 
+.share-files,
+.share-error,
+.lockstep-reason {
+  overflow-wrap: anywhere;
+}
+
+.share-files {
+  max-height: 32vh;
+  overflow-y: auto;
+}
+
+.share-error,
+.lockstep-reason {
+  user-select: text;
+}
+
+.lockstep-reason .warn-inline {
+  display: block;
+}
+
 .modal.lockprogress {
   width: min(34rem, 90vw);
 }

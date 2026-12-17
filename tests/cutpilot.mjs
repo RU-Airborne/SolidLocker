@@ -42,15 +42,21 @@ test("standalone progress needs neither a launcher nor an online session", () =>
 });
 
 test("Save & Share warns only for selected dependencies of manufactured parts", () => {
-  const modal = (dirtyFiles, branch = status.branch) => renderToStaticMarkup(createElement(CommitDialog, {
+  const modal = (dirtyFiles, branch = status.branch, locks = new Map()) => renderToStaticMarkup(createElement(CommitDialog, {
     dirtyFiles,
     branch,
     cutting: [status],
     sizeByPath: new Map(),
     deletedPaths: new Set(),
-    lockedByMe: new Set(),
+    locks,
     bigFileMb: 0,
   }));
+  const locks = new Map([
+    ["parts/spar.sldprt", { kind: "theirs", lock: { owner: { name: "alice" } } }],
+  ]);
+  const filtered = modal(["Parts/Spar.SLDPRT", "Wing.SLDASM"], status.branch, locks);
+  assert.match(filtered, /Locked by alice/);
+  assert.doesNotMatch(filtered, /may need recutting/);
   assert.match(modal(["parts/spar.sldprt"]), /1 piece may need recutting/);
   assert.doesNotMatch(modal(["parts/spar.sldprt"], "Prototype-2"), /may need recutting/);
   assert.doesNotMatch(modal(["parts/spar.sldprt"], ""), /may need recutting/);

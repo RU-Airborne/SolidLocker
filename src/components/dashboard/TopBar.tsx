@@ -67,6 +67,8 @@ export function TopBar({
     trackedDirty + (status?.untracked.filter(isWork).length ?? 0);
   const behind = status?.behind ?? 0;
   const ahead = status?.ahead ?? 0;
+  // A rejected first push leaves no upstream for Git to count ahead of.
+  const unpublished = status && !status.upstream && status.branch !== "(detached)";
 
   const behindBlocked = !offline && !stale && !updating && behind > 0 && dirtyCount > 0;
 
@@ -146,13 +148,13 @@ export function TopBar({
       <button
         className={`barbtn${dirtyCount > 0 || ahead > 0 ? " attention" : ""}`}
         onClick={dirtyCount > 0 ? onSaveShare : onPushOnly}
-        disabled={updating || (dirtyCount === 0 && ahead === 0)}
+        disabled={updating || (dirtyCount === 0 && ahead === 0 && !unpublished)}
         title={
           dirtyCount > 0
             ? "Describe your changes and send them to the team"
             : ahead > 0
               ? `Everything is saved. This sends ${ahead} waiting change${ahead === 1 ? "" : "s"} to GitHub`
-              : "Nothing to share yet"
+              : unpublished ? "Publish this branch to GitHub" : "Nothing to share yet"
         }
       >
         {updating && dirtyCount === 0 && ahead > 0 ? (

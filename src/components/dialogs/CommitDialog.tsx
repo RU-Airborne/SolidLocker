@@ -1,6 +1,6 @@
 import { affectedCuts, type CutStatus } from "../dashboard/CutProgress";
 import { useState } from "react";
-import { isSwTemp } from "../../types";
+import { isSwTemp, type LockStatus } from "../../types";
 import { copy } from "../../copy";
 
 export function CommitDialog({
@@ -10,7 +10,8 @@ export function CommitDialog({
   cachedCuts,
   sizeByPath,
   deletedPaths,
-  lockedByMe,
+  locks,
+  onPushWaiting,
   bigFileMb,
   onSave,
   onClose,
@@ -23,8 +24,8 @@ export function CommitDialog({
   sizeByPath: Map<string, number>;
   /** Files being removed by this share. */
   deletedPaths: Set<string>;
-  /** Paths you currently hold, lowercased. */
-  lockedByMe: Set<string>;
+  locks: Map<string, LockStatus>;
+  onPushWaiting?: () => void;
   bigFileMb: number;
   onSave: (message: string, paths: string[]) => void;
   onClose: () => void;
@@ -35,11 +36,15 @@ export function CommitDialog({
   const message = description.trim()
     ? `${summary.trim()}\n\n${description.trim()}`
     : summary.trim();
+  const visible = [...new Set(dirtyFiles.filter((p) => !isSwTemp(p)))];
+  const available = visible.filter((p) => locks.get(p.toLowerCase())?.kind !== "theirs");
   const [checked, setChecked] = useState<Set<string>>(
-    () => new Set(dirtyFiles.filter((p) => !isSwTemp(p))),
+    () => new Set(available),
   );
 
-  const affected = affectedCuts(cutting, checked, branch);
+  // Use the same lock-filtered selection for CutPilot warnings and the commit.
+  const selected = available.filter((path) => checked.has(path));
+  const affected = affectedCuts(cutting, new Set(selected), branch);
   const pieces = affected.reduce((sum, part) => sum + part.pieces, 0);
 
   function toggle(path: string) {
@@ -52,24 +57,38 @@ export function CommitDialog({
   }
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" onClick={saving ? undefined : onClose}>
       <div className="modal" onClick={(e) => e.stopPropagation()}>
         <h2>Save &amp; Share</h2>
         <p className="muted">
           These changes will be saved to GitHub so your teammates can see them.
         </p>
-        <div className="ref-list">
-          {dirtyFiles.filter((p) => !isSwTemp(p)).map((path) => {
+        {visible.length > available.length && (
+          <p className="warn-inline">
+            Files locked by teammates are left out. Your edits stay on this
+            computer. Check with the owners before sharing those files.
+          </p>
+        )}
+        <div className="ref-list share-files">
+          {visible.map((path) => {
+            const status = locks.get(path.toLowerCase());
+            const blocked = status?.kind === "theirs";
             const size = sizeByPath.get(path) ?? 0;
             const isBig = bigFileMb > 0 && size > bigFileMb * 1024 * 1024;
             return (
               <label key={path}>
                 <input
                   type="checkbox"
-                  checked={checked.has(path)}
+                  disabled={blocked || saving}
+                  checked={!blocked && checked.has(path)}
                   onChange={() => toggle(path)}
                 />
                 <span>{path}</span>
+                {blocked && (
+                  <span className="badge badge-deleted">
+                    Locked by {status.lock.owner?.name ?? "another member"}
+                  </span>
+                )}
                 {/* ~$ temp files used to show here with a badge; now they
                     are left out of the list entirely. */}
                 {isBig && (
@@ -97,8 +116,8 @@ export function CommitDialog({
           </details>
         )}
         {(() => {
-          const unlockedDeletes = [...checked].filter(
-            (p) => deletedPaths.has(p) && !lockedByMe.has(p.toLowerCase()),
+          const unlockedDeletes = selected.filter(
+            (p) => deletedPaths.has(p) && locks.get(p.toLowerCase())?.kind !== "mine",
           );
           return unlockedDeletes.length > 0 ? (
             <p className="warn-inline">
@@ -108,7 +127,7 @@ export function CommitDialog({
         })()}
         {bigFileMb > 0 &&
           (() => {
-            const bigCount = [...checked].filter(
+            const bigCount = selected.filter(
               (p) => (sizeByPath.get(p) ?? 0) > bigFileMb * 1024 * 1024,
             ).length;
             return bigCount > 0 ? (
@@ -128,22 +147,30 @@ export function CommitDialog({
           value={description}
           onChange={(e) => setDescription(e.target.value)}
         />
+        {onPushWaiting && (
+          <p className="muted small">
+            Already saved a commit?{" "}
+            <button disabled={saving} onClick={onPushWaiting}>
+              Share waiting commits only
+            </button>
+          </p>
+        )}
         <div className="modal-actions">
           <button onClick={onClose} disabled={saving}>
             Cancel
           </button>
           <button
             className="primary"
-            disabled={saving || checked.size === 0 || summary.trim() === ""}
-            onClick={() => onSave(message, [...checked])}
+            disabled={saving || selected.length === 0 || summary.trim() === ""}
+            onClick={() => onSave(message, selected)}
           >
             {saving
               ? "Sharing…"
-              : checked.size === 0
+              : selected.length === 0
                 ? "Select files to share"
                 : summary.trim() === ""
                   ? "Add a summary first"
-                  : `Share ${checked.size} file${checked.size === 1 ? "" : "s"}`}
+                  : `Share ${selected.length} file${selected.length === 1 ? "" : "s"}`}
           </button>
         </div>
       </div>

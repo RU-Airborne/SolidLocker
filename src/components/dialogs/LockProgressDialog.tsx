@@ -7,6 +7,8 @@ export interface LockRunState {
   paths: string[];
   steps: Map<string, LockProgress["state"]>;
   finished: boolean;
+  reasons?: Map<string, string | null>;
+  error?: string;
   cancelling?: boolean;
 }
 
@@ -34,7 +36,22 @@ export function LockProgressDialog({
     return state === "done" || state === "failed" || state === "undone";
   }).length;
   const done = run.paths.filter((p) => run.steps.get(p) === "done").length;
+  const failed = run.paths.filter((p) => run.steps.get(p) === "failed").length;
   const undone = run.paths.some((p) => run.steps.get(p) === "undone");
+
+  let title = `${verb} ${run.paths.length} file${run.paths.length === 1 ? "" : "s"}…`;
+  let summary = `${settled} of ${run.paths.length} so far. Each one is a round trip to GitHub.`;
+  if (run.finished) {
+    title = `${done} ${doing}`;
+    summary = `${settled} of ${run.paths.length} handled.${failed ? ` ${failed} failed.` : ""}`;
+    if (undone && run.kind === "unlock") {
+      title = "Unlock cancelled";
+      summary = "Check the locks list to see which files you still hold.";
+    } else if (undone) {
+      title = "Nothing was locked";
+      summary = "One file was taken by someone else, so the ones already held were given back. Locking is all or nothing.";
+    }
+  }
 
   return (
     <div
@@ -42,24 +59,13 @@ export function LockProgressDialog({
       onClick={run.finished ? onClose : undefined}
     >
       <div className="modal lockprogress" onClick={(e) => e.stopPropagation()}>
-        <h2>
-          {run.finished
-            ? undone
-              ? "Nothing was locked"
-              : `${done} ${doing}`
-            : `${verb} ${run.paths.length} file${run.paths.length === 1 ? "" : "s"}…`}
-        </h2>
-        <p className="muted small">
-          {run.finished
-            ? undone
-              ? "One file was taken by someone else, so the ones already held were given back. Locking is all or nothing."
-              : `${settled} of ${run.paths.length} handled.`
-            : `${settled} of ${run.paths.length} so far. Each one is a round trip to GitHub.`}
-        </p>
+        <h2>{title}</h2>
+        <p className="muted small">{run.error ?? summary}</p>
 
         <ul className="locksteps">
           {run.paths.map((path) => {
             const state = run.steps.get(path) ?? "waiting";
+            const reason = run.reasons?.get(path);
             return (
               <li key={path} className={`lockstep lockstep-${state}`}>
                 <span className="lockstep-mark" aria-hidden="true">
@@ -73,20 +79,29 @@ export function LockProgressDialog({
                           ? "…"
                           : ""}
                 </span>
-                <span className="lockstep-name" title={path}>
-                  {shortName(path)}
-                </span>
-                <span className="lockstep-state muted small">
-                  {state === "done"
-                    ? doing
-                    : state === "failed"
-                      ? "could not"
-                      : state === "undone"
-                        ? "given back"
-                        : state === "working"
-                          ? `${verb.toLowerCase()}…`
-                          : "waiting"}
-                </span>
+                {reason ? (
+                  <span className="lockstep-reason">
+                    {path}
+                    <span className="warn-inline">{reason}</span>
+                  </span>
+                ) : (
+                  <span className="lockstep-name" title={path}>
+                    {shortName(path)}
+                  </span>
+                )}
+                {!reason && (
+                  <span className="lockstep-state muted small">
+                    {state === "done"
+                      ? doing
+                      : state === "failed"
+                        ? "failed"
+                        : state === "undone"
+                          ? "given back"
+                          : state === "working"
+                            ? `${verb.toLowerCase()}…`
+                            : "waiting"}
+                  </span>
+                )}
               </li>
             );
           })}

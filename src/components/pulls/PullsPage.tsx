@@ -117,8 +117,7 @@ export function PullsPage({
             <section className="setupsection">
               <h3>Open requests</h3>
               <p className="muted">
-                Requests still waiting for approval. Open one to see what it changes, pick
-                which version of a file to keep, and approve or comment on it.
+                Click on an open request to approve or comment on it.
               </p>
               {pulls.isLoading && <Loading what="Fetching information from GitHub…" />}
               {pulls.isError && (
@@ -130,7 +129,7 @@ export function PullsPage({
               )}
               <PullList
                 items={(pulls.data ?? []).filter((p) => p.state === "open")}
-                empty="Nothing waiting. Requests made here or on GitHub show up in this list."
+                empty="No open requests."
                 onOpen={(number) => { setBack(false); setOpen({ number }); }}
               />
             </section>
@@ -139,7 +138,6 @@ export function PullsPage({
               <h3>Closed requests</h3>
               <p className="muted">
                 Requests that have merged branches or were closed without their branches being merged. 
-                Open a request to see which changes were kept from each branch.
               </p>
               <PullList
                 items={(pulls.data ?? []).filter((p) => p.state !== "open")}

@@ -186,7 +186,7 @@ pub const RELEASE_BRANCH_NEVER_SHARED: &str =
     "This branch has never been shared. Use Save & Share first.";
 
 pub const RELEASE_NEEDS_PUSH: &str =
-    "Your latest changes to this file are not on GitHub yet. Use Save & Share first.";
+    "Saved locally. Resolve any push errors and retry Save & Share before unlocking.";
 
 // Unlocking no longer requires closing the file in SolidWorks first; the
 // read-only flag keeps an unlocked file safe on its own.
@@ -246,11 +246,17 @@ pub const NO_FILES_SELECTED: &str = "No files selected.";
 
 pub const NO_COMMIT_MESSAGE: &str = "Please describe what you changed.";
 
-pub fn delete_locked_by_other(files: &str) -> String {
-    format!(
-        "Nothing was shared. You deleted files that teammates have locked, and sharing that would remove their work for everyone: {files}. Ask them first, or restore the files."
-    )
-}
+pub const SHARE_LOCKS_UNVERIFIED: &str =
+    "No new commit was created. SolidLocker needs to verify locks with GitHub first. Check your connection and sign-in, then retry.";
+
+pub const SHARE_LOCKED: &str =
+    "No new commit was created. These files are locked by teammates. Leave them out to share the rest, or check with their owners before trying again. Your edits are still on this computer.";
+
+pub const WAITING_LOCKED: &str =
+    "A waiting commit already changes files locked by teammates. No new commit was created. Check with the owners and compare changes before retrying Save & Share.";
+
+pub const PUSH_LOCKED: &str =
+    "Your commit is saved on this computer. Git LFS blocked the push because another account holds a lock. Check Who has what and compare changes with the owners. Once the locks are resolved, retry Save & Share, then unlock.";
 
 pub fn could_not_push(stderr: &str) -> String {
     format!("Could not push to GitHub: {stderr}")

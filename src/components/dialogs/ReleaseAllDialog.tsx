@@ -18,8 +18,8 @@ export function ReleaseAllDialog({
         <h2>Unlock everything you hold</h2>
         <p>
           This unlocks {locks.length} file{locks.length === 1 ? "" : "s"} so
-          your team can take {locks.length === 1 ? "it" : "them"}. Anything you
-          have changed is shared first, so nothing is lost.
+          your team can take {locks.length === 1 ? "it" : "them"}. Files with
+          unshared changes stay locked.
         </p>
         <ul className="releaselist">
           {shown.map((lock) => (
@@ -28,8 +28,8 @@ export function ReleaseAllDialog({
           {rest > 0 && <li className="muted">and {rest} more</li>}
         </ul>
         <p className="muted small">
-          A file still open in SolidWorks keeps its lock, close it and press
-          this again.
+          Save any edits in SolidWorks and use Save &amp; Share before
+          unlocking changed files.
         </p>
         <div className="modal-actions">
           <button onClick={onClose}>Cancel</button>
