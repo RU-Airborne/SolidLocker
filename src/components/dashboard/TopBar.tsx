@@ -15,6 +15,8 @@ export function TopBar({
   switchingTo,
   onSwitchRepo,
   onBrowseGitHub,
+  recentAssembly,
+  onCutPilot,
   onOpenRepo,
   onOpenFolder,
   status,
@@ -38,6 +40,8 @@ export function TopBar({
   switchingTo: string | null;
   onSwitchRepo: () => void;
   onBrowseGitHub: () => void;
+  recentAssembly?: string | null;
+  onCutPilot: (path: string) => void;
   onOpenRepo: (path: string) => void;
   onOpenFolder: () => void;
   status: RepoStatus | undefined;
@@ -74,6 +78,8 @@ export function TopBar({
           the rail now, where it is bigger and never scrolls away. */}
       <nav className="crumbs" aria-label="Where you are">
         <RepoMenu
+          recentAssembly={recentAssembly}
+          onCutPilot={onCutPilot}
           slug={appState.repo!.repo_slug}
           path={appState.repo!.repo_path}
           onPick={onOpenRepo}

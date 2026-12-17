@@ -118,10 +118,12 @@ import { FileTree, type SortMode } from "./FileTree";
 import { rowDomId } from "./rowid";
 import { FileTiles } from "./FileTiles";
 import { useSwInstalled } from "./FileRow";
+import { cuttingProgress, cutPilotAvailable, openCutPilot, type CutStatus } from "./CutProgress";
 import { LocksPanel } from "./LocksPanel";
 
 export interface FileRowData {
   file: FileEntry;
+  cuts?: CutStatus[];
   status: LockStatus;
   /** Modified locally and not yet shared. */
   edited: boolean;
@@ -133,6 +135,9 @@ export interface FileRowData {
 }
 
 export interface RowActions {
+  canOpenCutPilot: boolean;
+  cachedCuts: boolean;
+  openCutPilot: (path: string) => void;
   claim: (paths: string[]) => void;
   release: (paths: string[]) => void;
   open: (path: string) => void;
@@ -684,11 +689,40 @@ export function Dashboard({ appState }: { appState: AppState }) {
   );
 
 
+  const currentBranch = repoStatus.data?.branch ?? appState.repo!.branch;
+  const repo = appState.repo!;
+  const cuts = useQuery({
+    queryKey: ["cuttingProgress", repo.repo_path, repo.repo_slug, currentBranch],
+    queryFn: () => cuttingProgress(repo.repo_slug, currentBranch),
+    enabled: !switching,
+    retry: false,
+  });
+  const launcher = useQuery({
+    queryKey: ["cutPilotAvailable", repo.repo_slug, currentBranch],
+    queryFn: () => cutPilotAvailable(repo.repo_slug, currentBranch),
+    retry: false,
+    refetchInterval: 30_000,
+  });
+  const cachedCuts = sync.failed || cuts.isError || !sync.lastFetchAt;
+  const cutsByPath = useMemo(() => {
+    const map = new Map<string, CutStatus[]>();
+    const dirty = new Set(repoStatus.data?.dirty.map((p) => p.toLowerCase()));
+    for (const item of cuts.data ?? []) {
+      const key = item.assembly.toLowerCase();
+      const manufactured = item.manufactured.map((part) => ({
+        ...part, changed: part.changed || part.files.some((file) => dirty.has(file.toLowerCase())),
+      }));
+      map.set(key, [...(map.get(key) ?? []), { ...item, stale: item.stale || dirty.has(key), manufactured }]);
+    }
+    return map;
+  }, [cuts.data, repoStatus.data]);
+
   const rows: FileRowData[] = useMemo(() => {
     const dirty = new Set(repoStatus.data?.dirty ?? []);
     const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
     return (files.data ?? []).map((file) => ({
       file,
+      cuts: cutsByPath.get(file.rel_path.toLowerCase()),
       status:
         lockStatusByPath.get(file.rel_path.toLowerCase()) ?? { kind: "unlocked" },
       edited: dirty.has(file.rel_path),
@@ -698,7 +732,7 @@ export function Dashboard({ appState }: { appState: AppState }) {
         !dirty.has(file.rel_path),
       outside: outsideByPath.get(file.rel_path.toLowerCase()) ?? [],
     }));
-  }, [files.data, lockStatusByPath, outsideByPath, repoStatus.data, seenNew]);
+  }, [files.data, lockStatusByPath, outsideByPath, repoStatus.data, seenNew, cutsByPath]);
 
   const visibleRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -863,7 +897,7 @@ export function Dashboard({ appState }: { appState: AppState }) {
   // Referentially stable so the memoized FileTree/FileRow components only
   // re-render when something a row actually shows has changed. The handlers
   // close over state setters and mutateAsync, which React keeps stable.
-  const currentBranch = repoStatus.data?.branch ?? appState.repo!.branch;
+
 
   const collisions = useCollisions(currentBranch, !!appState.repo);
   const openConflicts = useConflicts(!!appState.repo);
@@ -1062,6 +1096,14 @@ export function Dashboard({ appState }: { appState: AppState }) {
       succeed(copy.branchedOff(name));
     },
     currentBranch,
+    canOpenCutPilot: !!launcher.data && !switching && !previewing,
+    cachedCuts,
+    openCutPilot: (path) => {
+      if (switching || previewing) return;
+      void openCutPilot(path, currentBranch)
+        .then(() => setNotice("Opening the GitHub version in CutPilot. Share local changes first to include them."))
+        .catch((e) => setNotice(isAppError(e) ? e.message : String(e)));
+    },
     previewing,
     confirmFolder: (kind, folder, paths) => {
       if (switching || previewing) return;
@@ -1158,7 +1200,7 @@ export function Dashboard({ appState }: { appState: AppState }) {
       });
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [busyPaths, highlightedPath, watched, pinned, lockStatusByPath, switching, previewing, currentBranch]);
+  }), [busyPaths, highlightedPath, watched, pinned, lockStatusByPath, switching, previewing, currentBranch, launcher.data, cachedCuts]);
 
   function handleSaveShare(message: string, paths: string[]) {
     const share = () => {
@@ -1427,6 +1469,8 @@ export function Dashboard({ appState }: { appState: AppState }) {
       />
       <div className={`appmain${view === "files" ? "" : " onpage"}`}>
       <TopBar
+        recentAssembly={actions.canOpenCutPilot && rows.some(r => r.file.rel_path === launcher.data?.recent && !r.file.deleted) ? launcher.data?.recent : null}
+        onCutPilot={actions.openCutPilot}
         appState={appState}
         branches={branches.data}
         currentBranch={currentBranch}
@@ -1639,6 +1683,10 @@ export function Dashboard({ appState }: { appState: AppState }) {
                 : "Open",
               onClick: () => actions.open(rowMenu.row.file.rel_path),
             },
+            ...(actions.canOpenCutPilot && rowMenu.row.file.tracked && !rowMenu.row.file.deleted &&
+              /\.sld(asm|prt)$/i.test(rowMenu.row.file.rel_path)
+              ? [{ label: "Open in CutPilot", onClick: () => actions.openCutPilot(rowMenu.row.file.rel_path) }]
+              : []),
             {
               label: "Show in Explorer",
               onClick: () => doOpen(rowMenu.row.file.dir),
@@ -2327,6 +2375,9 @@ export function Dashboard({ appState }: { appState: AppState }) {
       )}
       {commitDialogOpen && (
         <CommitDialog
+          branch={switching ? "" : repoStatus.data?.branch ?? ""}
+          cutting={cuts.data ?? []}
+          cachedCuts={cachedCuts}
           dirtyFiles={[
             ...(repoStatus.data?.dirty ?? []),
             ...(repoStatus.data?.untracked ?? []),

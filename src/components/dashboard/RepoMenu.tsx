@@ -9,6 +9,8 @@ export function RepoMenu({
   onBrowse,
   onOpenFolder,
   onBrowseGitHub,
+  recentAssembly,
+  onCutPilot,
 }: {
   slug: string;
   path: string;
@@ -16,6 +18,8 @@ export function RepoMenu({
   onBrowse: () => void;
   onOpenFolder: () => void;
   onBrowseGitHub: () => void;
+  recentAssembly?: string | null;
+  onCutPilot: (path: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [rect, setRect] = useState<DOMRect | null>(null);
@@ -118,6 +122,13 @@ export function RepoMenu({
               width: POP_W,
             }}
           >
+            {recentAssembly && (
+              <button className="repopop-item" role="menuitem" title={recentAssembly}
+                onClick={() => { setOpen(false); onCutPilot(recentAssembly); }}>
+                <span className="repopop-name">Resume in CutPilot</span>
+                <span className="repopop-path muted small">{recentAssembly}</span>
+              </button>
+            )}
             {others.length > 0 && (
               <>
                 <p className="repopop-head muted small">Opened before</p>

@@ -64,6 +64,7 @@ export function useSync(options: SyncOptions): SyncControls {
           setLastFetchAt(Date.now());
           setFailed(false);
           queryClient.invalidateQueries({ queryKey: ["repoStatus"] });
+          queryClient.invalidateQueries({ queryKey: ["cuttingProgress"] });
           // A fetch can bring in branches teammates just created.
           queryClient.invalidateQueries({ queryKey: ["repoBranches"] });
         })
@@ -83,8 +84,10 @@ export function useSync(options: SyncOptions): SyncControls {
     return now
       .pullLatest()
       .then((r) => {
-        if (r.merged) now.onNotice(copy.syncedChanges(r.behind_before));
-        else if (manual) now.onNotice(copy.syncedOk);
+        if (r.merged) {
+          queryClient.invalidateQueries({ queryKey: ["cuttingProgress"] });
+          now.onNotice(copy.syncedChanges(r.behind_before));
+        } else if (manual) now.onNotice(copy.syncedOk);
       })
       .catch((e) => {
         if (
@@ -104,7 +107,7 @@ export function useSync(options: SyncOptions): SyncControls {
       .finally(() => {
         pulling.current = false;
       });
-  }, []);
+  }, [queryClient]);
 
   const { paused, status, busy } = options;
   const behind = status?.behind ?? 0;
@@ -145,7 +148,7 @@ export function useSync(options: SyncOptions): SyncControls {
           }
           setLastFetchAt(Date.now());
           setFailed(false);
-          for (const key of ["repoStatus", "locks", "files", "repoBranches"]) {
+          for (const key of ["repoStatus", "locks", "files", "repoBranches", "cuttingProgress"]) {
             queryClient.invalidateQueries({ queryKey: [key] });
           }
           // tidyAndSync only fetches; the button has to pull as well.

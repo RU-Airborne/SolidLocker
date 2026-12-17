@@ -207,6 +207,15 @@ password itself and stores no credentials of its own.
    safely on GitHub first, then frees the file for the next person.
 
 
+## Cutting progress
+
+SolidLocker works on its own. When someone shares an assembly or part from CutPilot,
+SolidLocker reads `production.json` from the repository's `cutpilot-data` branch.
+No CutPilot installation, Google account or client JSON is needed.
+
+Assembly and part badges show pieces cut against the required quantity plus spares for
+this branch. Save & Share only checks records for the current branch, and warns when the files you selected affect manufactured pieces.
+
 ## What the words mean
 
 SolidLocker uses everyday words in the app. If you know Git, this is what they map to.

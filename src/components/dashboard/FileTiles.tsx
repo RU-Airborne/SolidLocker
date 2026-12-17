@@ -1,3 +1,4 @@
+import { CutProgress } from "./CutProgress";
 import {
   Fragment,
   memo,
@@ -208,6 +209,7 @@ Click for versions and details`}
       </div>
       </button>
 
+      <CutProgress row={row} actions={actions} />
       <div className="tileactions">
         {/* Too wide to sit beside the plain Lock button, so it gets a line of
             its own. Every card on the line keeps that space whether it needs

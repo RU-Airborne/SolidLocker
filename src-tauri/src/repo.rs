@@ -597,7 +597,7 @@ pub struct CommitIdentity {
 pub async fn list_commit_identities(root: &Path) -> AppResult<Vec<CommitIdentity>> {
     let out = run_git(
         root,
-        &["log", "--all", "-n", "2000", "--format=%an\u{1f}%ae"],
+        &["log", "--exclude=refs/remotes/origin/cutpilot-data", "--exclude=refs/heads/cutpilot-data", "--all", "-n", "2000", "--format=%an\u{1f}%ae"],
         30,
     )
     .await?;
@@ -692,6 +692,8 @@ pub async fn commit_stats(root: &Path, limit: u32) -> AppResult<Vec<CommitStat>>
             "log",
             // Progress is about the whole project, not just the branch you
             // happen to have checked out.
+            "--exclude=refs/remotes/origin/cutpilot-data",
+            "--exclude=refs/heads/cutpilot-data",
             "--all",
             &count,
             "--pretty=format:\u{1e}%aI\u{1f}%an\u{1f}%ae",
@@ -738,7 +740,7 @@ pub async fn get_activity(
     let count = format!("-n{limit}");
     let mut args = vec!["log"];
     if all_branches {
-        args.push("--all");
+        args.extend(["--exclude=refs/remotes/origin/cutpilot-data", "--exclude=refs/heads/cutpilot-data", "--all"]);
     }
     args.extend([
         count.as_str(),
@@ -957,6 +959,7 @@ pub async fn restore_version_files(root: &Path, paths: &[String], sha: &str) -> 
 }
 
 pub async fn branch_from_commit(root: &Path, name: &str, sha: &str) -> AppResult<SwitchResult> {
+    crate::cutpilot::check_branch(name)?;
     let check = run_git(root, &["check-ref-format", "--branch", name], 15).await?;
     if !check.ok() {
         return Err(AppError::new("INVALID", messages::bad_branch_name(name)));
@@ -1007,6 +1010,7 @@ pub async fn branch_from_commit(root: &Path, name: &str, sha: &str) -> AppResult
 /// over, locking rules written and shared right away. For starting a new
 /// design line in the same repository.
 pub async fn create_fresh_branch(root: &Path, name: &str) -> AppResult<InitLockableResult> {
+    crate::cutpilot::check_branch(name)?;
     let check = run_git(root, &["check-ref-format", "--branch", name], 15).await?;
     if !check.ok() {
         return Err(AppError::new("INVALID", messages::bad_branch_name(name)));
@@ -1082,6 +1086,7 @@ pub async fn branch_from_commit_files(
     sha: &str,
     paths: &[String],
 ) -> AppResult<()> {
+    crate::cutpilot::check_branch(name)?;
     let check = run_git(root, &["check-ref-format", "--branch", name], 15).await?;
     if !check.ok() {
         return Err(AppError::new("INVALID", messages::bad_branch_name(name)));
@@ -1323,7 +1328,7 @@ pub async fn remote_branches(root: &Path) -> AppResult<Vec<String>> {
         .stdout
         .lines()
         .filter_map(|l| l.trim().strip_prefix("origin/"))
-        .filter(|b| *b != "HEAD" && !b.is_empty())
+        .filter(|b| *b != "HEAD" && *b != crate::cutpilot::BRANCH && !b.is_empty())
         .map(String::from)
         .collect())
 }
@@ -1383,6 +1388,7 @@ pub async fn default_branch(root: &Path) -> String {
 }
 
 pub async fn delete_branch(root: &Path, name: &str) -> AppResult<()> {
+    crate::cutpilot::check_branch(name)?;
     let default = default_branch(root).await;
     if name == default {
         return Err(AppError::new(
@@ -1461,7 +1467,7 @@ pub async fn branch_overview(root: &Path) -> AppResult<Vec<BranchSummary>> {
         let Some(name) = refname.trim().strip_prefix("origin/") else {
             continue;
         };
-        if name.is_empty() || name == "HEAD" {
+        if name.is_empty() || name == "HEAD" || name == crate::cutpilot::BRANCH {
             continue;
         }
 
@@ -1664,7 +1670,7 @@ pub async fn sweep_foreign_files(root: &Path) -> AppResult<Vec<String>> {
     if !refs.ok() {
         return Ok(Vec::new());
     }
-    let branches: Vec<&str> = refs.stdout.lines().map(str::trim).filter(|r| !r.is_empty()).collect();
+    let branches: Vec<&str> = refs.stdout.lines().map(str::trim).filter(|r| !r.is_empty() && *r != "refs/remotes/origin/cutpilot-data" && *r != "refs/heads/cutpilot-data").collect();
     if branches.is_empty() {
         return Ok(Vec::new());
     }
@@ -1814,6 +1820,7 @@ async fn landed_on(root: &Path, name: &str) -> bool {
 }
 
 pub async fn switch_branch(root: &Path, name: &str) -> AppResult<SwitchResult> {
+    crate::cutpilot::check_branch(name)?;
     let status = get_repo_status(root).await?;
     let real_dirty = status.dirty.iter().any(|p| !is_sw_temp(p));
     if !status.conflicted.is_empty() || real_dirty {
@@ -2205,7 +2212,9 @@ pub async fn commit_graph(root: &Path, limit: usize) -> AppResult<Vec<GraphCommi
         root,
         &[
             "log",
+            "--exclude=cutpilot-data",
             "--branches",
+            "--exclude=origin/cutpilot-data",
             "--remotes",
             "--topo-order",
             "-n",

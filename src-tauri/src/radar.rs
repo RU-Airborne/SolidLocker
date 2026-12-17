@@ -104,7 +104,7 @@ pub async fn collisions(root: &Path) -> AppResult<Vec<Collision>> {
         let author_email = cols.next().unwrap_or("").trim();
         let (full, name) = (full.trim(), name.trim());
         // skip ourselves and origin/HEAD (whose short name is a bare "origin")
-        if name == mine_ref || full == "refs/remotes/origin/HEAD" || name.is_empty() {
+        if name == "origin/cutpilot-data" || full == "refs/remotes/origin/cutpilot-data" || name == mine_ref || full == "refs/remotes/origin/HEAD" || name.is_empty() {
             continue;
         }
 

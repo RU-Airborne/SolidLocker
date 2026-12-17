@@ -237,6 +237,15 @@ pub async fn cloud_files(app: AppHandle) -> AppResult<gh::FileListing> {
     gh::files(&api(&app)?, &branch(&app)?).await
 }
 
+#[tauri::command]
+pub async fn cloud_cutting_progress(app: AppHandle, hashes: HashMap<String, String>) -> AppResult<Vec<crate::cutpilot::Status>> {
+    let api = api(&app)?;
+    let branch = branch(&app)?;
+    let body = gh::raw_file(&api, "production.json", crate::cutpilot::BRANCH).await?;
+    let tree = hashes.iter().map(|(p, h)| (p.as_str(), h.as_str())).collect();
+    crate::cutpilot::read(&body, &api.slug, &branch, &tree)
+}
+
 // ---- Locks ----
 
 #[tauri::command]
@@ -399,6 +408,7 @@ pub async fn cloud_branch_standing(
 
 #[tauri::command]
 pub async fn cloud_create_branch(app: AppHandle, name: String, from_sha: String) -> AppResult<()> {
+    crate::cutpilot::check_branch(name.trim())?;
     gh::create_branch(&api(&app)?, name.trim(), &from_sha).await
 }
 

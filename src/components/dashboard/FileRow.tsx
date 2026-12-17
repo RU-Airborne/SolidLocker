@@ -1,3 +1,4 @@
+import { CutProgress } from "./CutProgress";
 import { memo, useRef, useState } from "react";
 import { type FileRowData, type RowActions } from "./Dashboard";
 import { rowDomId } from "./rowid";
@@ -83,6 +84,7 @@ export const FileRow = memo(function FileRow({
         {formatChanged(row.file.modified)}
       </span>
       <span className="status">
+      <CutProgress row={row} actions={actions} />
         <StatusBadge
           status={row.status}
           writable={row.file.writable}

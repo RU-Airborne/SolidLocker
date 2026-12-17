@@ -4,6 +4,7 @@ mod avatars;
 #[cfg_attr(test, allow(dead_code))]
 mod cloud;
 mod conflicts;
+mod cutpilot;
 mod deps;
 mod doctor;
 mod error;
@@ -468,6 +469,23 @@ async fn get_open_documents(app: AppHandle) -> AppResult<Vec<String>> {
         let _ = root;
         Ok(Vec::new())
     }
+}
+
+#[tauri::command]
+async fn cutting_progress(app: AppHandle, repo: String, branch: String) -> AppResult<Vec<cutpilot::Status>> {
+    cutpilot::progress(&current_repo(&app)?, &repo, &branch).await
+}
+
+#[tauri::command]
+fn cutpilot_available(app: AppHandle, repo: String, branch: String) -> Option<serde_json::Value> {
+    let dir = app.path().config_dir().ok()?;
+    cutpilot::available(&dir).then(|| serde_json::json!({"recent":cutpilot::recent(&dir, &repo, &branch)}))
+}
+
+#[tauri::command]
+async fn open_cutpilot(app: AppHandle, assembly: String, branch: String) -> AppResult<()> {
+    let dir = app.path().config_dir().map_err(|e| AppError::quiet("CUTPILOT",e.to_string()))?;
+    cutpilot::open(&current_repo(&app)?, &dir, &assembly, &branch).await
 }
 
 #[tauri::command]
@@ -1323,6 +1341,9 @@ macro_rules! commands {
             get_thumbnails,
             get_open_documents,
             open_file,
+            cutting_progress,
+            cutpilot_available,
+            open_cutpilot,
             open_repo_folder,
             list_files,
             get_locks,
@@ -1403,6 +1424,7 @@ fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
         cloud::commands::cloud_forget_repo,
         cloud::commands::cloud_set_branch,
         cloud::commands::cloud_files,
+        cloud::commands::cloud_cutting_progress,
         cloud::commands::cloud_locks,
         cloud::commands::cloud_claim,
         cloud::commands::cloud_release,

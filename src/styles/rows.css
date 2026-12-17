@@ -187,3 +187,8 @@
   margin: 0.15rem 0 0.35rem;
   color: var(--muted);
 }
+.cutting-badge { font-weight: 600; border-color: currentColor; }
+.filetile .cutting-badge { align-self: center; margin-bottom: 0.4rem; }
+.cutting-badge.done { color: light-dark(#157443, #62d698); }
+.cutting-badge.partial { color: light-dark(#925504, #edb864); }
+.cutting-badge.risk { color: light-dark(#b13731, #ff8e84); }

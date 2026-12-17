@@ -1,9 +1,13 @@
+import { affectedCuts, type CutStatus } from "../dashboard/CutProgress";
 import { useState } from "react";
 import { isSwTemp } from "../../types";
 import { copy } from "../../copy";
 
 export function CommitDialog({
   dirtyFiles,
+  cutting,
+  branch,
+  cachedCuts,
   sizeByPath,
   deletedPaths,
   lockedByMe,
@@ -13,6 +17,9 @@ export function CommitDialog({
   saving,
 }: {
   dirtyFiles: string[];
+  cutting: CutStatus[];
+  branch: string;
+  cachedCuts: boolean;
   sizeByPath: Map<string, number>;
   /** Files being removed by this share. */
   deletedPaths: Set<string>;
@@ -31,6 +38,9 @@ export function CommitDialog({
   const [checked, setChecked] = useState<Set<string>>(
     () => new Set(dirtyFiles.filter((p) => !isSwTemp(p))),
   );
+
+  const affected = affectedCuts(cutting, checked, branch);
+  const pieces = affected.reduce((sum, part) => sum + part.pieces, 0);
 
   function toggle(path: string) {
     setChecked((prev) => {
@@ -74,6 +84,18 @@ export function CommitDialog({
             );
           })}
         </div>
+        {affected.length > 0 && (
+          <details className="warn-inline" role="status">
+            <summary>
+              {affected.length} previously cut {affected.length === 1 ? "part" : "parts"} affected on <strong>{branch}</strong>.
+              {" "}{pieces} {pieces === 1 ? "piece" : "pieces"} may need recutting.
+              {cachedCuts && " Based on the last fetched counts."}
+            </summary>
+            <div className="ref-list">
+              {affected.map((part, i) => <div key={i}>{part.assembly} · {part.name} × {part.pieces}</div>)}
+            </div>
+          </details>
+        )}
         {(() => {
           const unlockedDeletes = [...checked].filter(
             (p) => deletedPaths.has(p) && !lockedByMe.has(p.toLowerCase()),

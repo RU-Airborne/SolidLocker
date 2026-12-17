@@ -320,6 +320,7 @@ pub async fn branches(api: &Api, default_branch: &str) -> AppResult<Vec<CloudBra
         let Some(name) = v.get("name").and_then(|n| n.as_str()) else {
             continue;
         };
+        if name == crate::cutpilot::BRANCH { continue; }
         out.push(CloudBranch {
             sha: v
                 .get("commit")

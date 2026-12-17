@@ -1,7 +1,8 @@
+import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
 import * as api from "../api";
-import { useFiles, useLockIndex, useLocks, type LockStatus } from "../queries";
+import { useCloudState, useFiles, useLockIndex, useLocks, type LockStatus } from "../queries";
 import {
   bytes,
   Empty,
@@ -25,6 +26,14 @@ export function Files({
   corner: React.ReactNode;
 }) {
   const files = useFiles(true);
+  const cloud = useCloudState();
+  const progress = useQuery({
+    queryKey: ["cloud", "cutting", cloud.data?.slug, cloud.data?.branch, files.dataUpdatedAt],
+    queryFn: () => api.cuttingProgress(files.data?.files ?? []),
+    enabled: files.data?.files.some((f) => /\.sld(asm|prt)$/i.test(f.name)) ?? false,
+    staleTime: 60_000,
+    retry: false,
+  });
   const locks = useLocks(true);
   const statusOf = useLockIndex(locks.data);
 
@@ -159,6 +168,7 @@ export function Files({
             >
               <Row
                 file={file}
+                progress={progress.data?.filter((item) => item.branch === cloud.data?.branch && item.assembly === file.rel_path)}
                 status={statusOf(file.rel_path)}
                 showPath={searching}
                 expanded={showing}
@@ -196,12 +206,14 @@ export function Files({
 
 function Row({
   file,
+  progress,
   status,
   showPath,
   expanded,
   onOpen,
 }: {
   file: api.CloudFile;
+  progress?: Awaited<ReturnType<typeof api.cuttingProgress>>;
   status: LockStatus;
   showPath: boolean;
   expanded: boolean;
@@ -214,6 +226,9 @@ function Row({
       </span>
       <span className="m-row-main">
         <span className="m-row-title">{file.name}</span>
+        {progress?.map((item, i) => <span className="small" key={i}>
+          {item.cut}/{item.total} cut{item.manufactured.some((p) => p.changed) ? " · Cut parts changed" : item.stale ? " · CAD changed" : ""}
+        </span>)}
         <span className="muted small">
           {showPath ? file.dir || "Project root" : bytes(file.size) || (file.lfs ? "CAD file" : "")}
         </span>

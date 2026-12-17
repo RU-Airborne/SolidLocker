@@ -114,6 +114,11 @@ export interface FileListing {
   truncated: boolean;
 }
 
+export const cuttingProgress = (files: CloudFile[]) =>
+  invoke<{branch: string; assembly: string; cut: number; total: number; stale: boolean; manufactured: {changed: boolean}[]}[]>(
+    "cloud_cutting_progress", { hashes: Object.fromEntries(files.map((f) => [f.rel_path, f.sha])) },
+  );
+
 export const listFiles = () => invoke<FileListing>("cloud_files");
 
 // ---- Locks ----
